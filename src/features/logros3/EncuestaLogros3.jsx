@@ -24,7 +24,9 @@ import RegistrosExistentesNotice from "../../components/RegistrosExistentesNotic
 import PatientSearchHelpButton from "../../components/PatientSearchHelpButton";
 import {
   buildRegistrosExistentesHtml,
+  confirmarRepetirEncuesta,
   fetchRegistrosPorDocumento,
+  registrosRelevantesParaRepetir,
 } from "../../lib/encuestas/registrosExistentes";
 import {
   busquedaPacienteCumpleMinimo,
@@ -254,7 +256,11 @@ export default function EncuestaLogros3() {
       const regPack = await fetchRegistrosPorDocumento(doc);
       const regs = Array.isArray(regPack?.registros) ? regPack.registros : [];
       setRegistrosExistentes(regs);
-      if (regPack?.ok && regs.length > 0) {
+      if (
+        regPack?.ok &&
+        regs.length > 0 &&
+        registrosRelevantesParaRepetir(regs, "logros3").length === 0
+      ) {
         const footnote =
           (regPack.conteo?.logros3 || 0) > 0
             ? "Ya hay seguimientos Logros 3 para este documento. Solo puede crear otra Logros 3 a partir de una Logros 2 que aún no tenga una vinculada."
@@ -342,6 +348,24 @@ export default function EncuestaLogros3() {
       }
 
       setDocBusqueda(doc);
+
+      // Aviso: si ya tiene Logros 3 / Logros 4 (L2-02, L2-03...), pedir confirmación.
+      try {
+        const regPackPrevio = await fetchRegistrosPorDocumento(doc);
+        const regsPrevios = Array.isArray(regPackPrevio?.registros)
+          ? regPackPrevio.registros
+          : [];
+        if (regPackPrevio?.ok) {
+          const repetir = await confirmarRepetirEncuesta(regsPrevios, "logros3");
+          if (repetir === false) {
+            setRegistrosExistentes([]);
+            setDocBusqueda("");
+            return false;
+          }
+        }
+      } catch {
+        /* si falla la consulta del historial, se continúa */
+      }
 
       const preferNum =
         preferId != null && String(preferId).trim() !== ""

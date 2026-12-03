@@ -18,6 +18,7 @@ import { sweetLoading, sweetClose } from "../components/SweetAlert";
 import RegistrosExistentesNotice from "./RegistrosExistentesNotice";
 import {
   buildRegistrosExistentesHtml,
+  confirmarRepetirEncuesta,
   fetchRegistrosPorDocumento,
 } from "../lib/encuestas/registrosExistentes";
 
@@ -547,6 +548,25 @@ export default function EncuestaLogrosWKP() {
     return Object.keys(nextErrors).length === 0;
   };
 
+  /** Muestra el historial; si ya hay Logros 1 pregunta si desea otra. false = el usuario canceló. */
+  const avisarEncuestasPrevias = async (regs, footnote) => {
+    const repetir = await confirmarRepetirEncuesta(regs, "logros1");
+    if (repetir === false) return false;
+    if (repetir === null) {
+      await alertWarning({
+        title: "Encuestas previas para este documento",
+        html: buildRegistrosExistentesHtml(regs, { footnote }),
+      });
+    }
+    return true;
+  };
+
+  const cancelarDocumentoRepetido = () => {
+    setForm((prev) => ({ ...prev, documento: "" }));
+    setRegistrosExistentes([]);
+    documentoAnalizadoRef.current = { key: "", data: null };
+  };
+
   const validarDocumentoPrevio = async (opts = { mostrarAlert: false }) => {
     const documento = String(form.documento || "").trim();
     const tipoDocumento = String(form.tipoDocumento || "cedula").trim();
@@ -568,10 +588,11 @@ export default function EncuestaLogrosWKP() {
           cached?.exists === true
             ? `Ya existe al menos una evaluación Logros 1 (patología: ${patologia}). Puede continuar llenando según las reglas del proceso.`
             : "Puede continuar llenando una nueva encuesta; este aviso es informativo.";
-        await alertWarning({
-          title: "Encuestas previas para este documento",
-          html: buildRegistrosExistentesHtml(regs, { footnote }),
-        });
+        const seguir = await avisarEncuestasPrevias(regs, footnote);
+        if (!seguir) {
+          cancelarDocumentoRepetido();
+          return { ok: false, exists: cached?.exists === true, cancelado: true };
+        }
       } else if (cached?.exists === true && opts.mostrarAlert) {
         sweetClose();
         const patologia =
@@ -635,10 +656,11 @@ export default function EncuestaLogrosWKP() {
           checkJson?.exists === true
             ? `Ya existe al menos una evaluación Logros 1 (patología: ${patologia}). Puede continuar llenando según las reglas del proceso.`
             : "Puede continuar llenando una nueva encuesta; este aviso es informativo.";
-        await alertWarning({
-          title: "Encuestas previas para este documento",
-          html: buildRegistrosExistentesHtml(regs, { footnote }),
-        });
+        const seguir = await avisarEncuestasPrevias(regs, footnote);
+        if (!seguir) {
+          cancelarDocumentoRepetido();
+          return { ok: false, exists: checkJson?.exists === true, cancelado: true };
+        }
       } else if (checkJson?.exists === true && opts.mostrarAlert) {
         sweetClose();
         const patologia =

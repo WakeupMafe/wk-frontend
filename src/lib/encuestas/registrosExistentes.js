@@ -1,5 +1,6 @@
 import { apiUrl } from "../api/baseUrl";
 import { limpiarDocumentoPaciente } from "./documentoPaciente";
+import { alertConfirm } from "../alerts/appAlert";
 
 /**
  * Fecha legible para listados de encuestas existentes (tablet/móvil).
@@ -34,24 +35,21 @@ export function lineaRegistroExistente(r) {
   const fecha = formatFechaRegistro(r.created_at);
   const sede = r.sede ? ` · ${String(r.sede).trim()}` : "";
   const tipoLabel =
-    String(r.tipo_label || "").trim() ||
-    (r.tipo === "logros3"
-      ? "Logros 3"
-      : r.tipo === "logros2"
-        ? "Logros 2"
-        : r.tipo === "logros1"
-          ? "Logros 1"
-          : "Encuesta");
+    r.tipo === "logros1" || r.tipo === "logros2" || r.tipo === "logros3"
+      ? nombreLogrosDeRegistro(r)
+      : String(r.tipo_label || "").trim() || "Encuesta";
+  const codigo = codigoDeRegistro(r);
+  const codigoTxt = codigo ? ` (${codigo})` : "";
   const numero =
     r.numero != null && Number.isFinite(Number(r.numero))
       ? Number(r.numero)
       : null;
   if (numero != null) {
-    return `${numero}. ${tipoLabel} — ${fecha}${sede}`;
+    return `${numero}. ${tipoLabel}${codigoTxt} — ${fecha}${sede}`;
   }
   const etiqueta = String(r.etiqueta || "").trim();
   if (etiqueta) return `${etiqueta} — ${fecha}${sede}`;
-  return `${tipoLabel} — ${fecha}${sede}`;
+  return `${tipoLabel}${codigoTxt} — ${fecha}${sede}`;
 }
 
 /**
@@ -187,4 +185,102 @@ export async function fetchRegistrosPorDocumento(documento, tipoDocumento) {
       detail: "No fue posible conectar con el servidor.",
     };
   }
+}
+
+/** Código tipo "123-L2-02" de un registro Logros 2 (vacío si no tiene). */
+export function codigoDeRegistro(r) {
+  if (!r || typeof r !== "object") return "";
+  return String(r?.data?.codigo_seguimiento || "").trim();
+}
+
+/**
+ * Número del nombre "Logros N": L1 = 1; L2-NN = NN + 1
+ * (L2-01 → Logros 2, L2-02 → Logros 3, L2-03 → Logros 4).
+ */
+export function numeroLogrosDeRegistro(r) {
+  if (!r || typeof r !== "object") return null;
+  if (r.tipo === "logros1") return 1;
+  if (r.tipo === "logros3") return 3;
+  if (r.tipo === "logros2") {
+    const m = /-L2-(\d+)$/i.exec(codigoDeRegistro(r));
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > 0) return n + 1;
+    }
+    return 2;
+  }
+  return null;
+}
+
+export function nombreLogrosDeRegistro(r) {
+  const n = numeroLogrosDeRegistro(r);
+  if (n != null) return `Logros ${n}`;
+  return String(r?.tipo_label || "").trim() || "Encuesta";
+}
+
+/**
+ * Registros que disparan el aviso según el formulario:
+ * - logros1: Logros 1 existentes
+ * - logros2: la Logros 2 base (L2-01 o legado)
+ * - logros3: Logros 3 o más (L2-02, L2-03...)
+ */
+export function registrosRelevantesParaRepetir(registros, kind) {
+  const regs = Array.isArray(registros) ? registros : [];
+  if (kind === "logros1") return regs.filter((r) => r?.tipo === "logros1");
+  if (kind === "logros2") {
+    return regs.filter(
+      (r) => r?.tipo === "logros2" && numeroLogrosDeRegistro(r) === 2,
+    );
+  }
+  if (kind === "logros3") {
+    return regs.filter(
+      (r) => r?.tipo === "logros2" && (numeroLogrosDeRegistro(r) || 0) >= 3,
+    );
+  }
+  return [];
+}
+
+function escaparHtmlAviso(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Si el paciente ya tiene encuestas del tipo, pregunta si desea realizar otra.
+ * Devuelve null (no hay nada que avisar), true (Sí, continuar) o false (cancelar).
+ * @param {unknown} registros
+ * @param {"logros1"|"logros2"|"logros3"} kind
+ */
+export async function confirmarRepetirEncuesta(registros, kind) {
+  const relevantes = registrosRelevantesParaRepetir(registros, kind);
+  if (!relevantes.length) return null;
+
+  const partes = relevantes.map((r) => {
+    const nombre = nombreLogrosDeRegistro(r);
+    const codigo = codigoDeRegistro(r);
+    const detalle = codigo || formatFechaRegistro(r.created_at);
+    return `${nombre} (${detalle})`;
+  });
+  const lista =
+    partes.length > 1
+      ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}`
+      : partes[0];
+  const nombreForm =
+    kind === "logros1" ? "Logros 1" : kind === "logros2" ? "Logros 2" : "Logros 3";
+
+  const res = await alertConfirm({
+    icon: "warning",
+    title: "Encuesta ya registrada",
+    html:
+      `<div style="text-align:left">` +
+      `<p style="margin:0 0 0.65rem">Este usuario ya tiene encuesta de ${escaparHtmlAviso(lista)}.</p>` +
+      `<p style="margin:0">¿Desea realizar otra encuesta de ${escaparHtmlAviso(nombreForm)}?</p>` +
+      `</div>`,
+    confirmButtonText: "Sí, continuar",
+    cancelButtonText: "No, cancelar",
+  });
+  return res?.isConfirmed === true;
 }

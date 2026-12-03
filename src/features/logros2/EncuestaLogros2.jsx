@@ -13,7 +13,6 @@ import "./EncuestaLogros2.css";
 import fondo2 from "../../assets/fondo2.svg";
 
 import {
-  alertConfirm,
   alertError,
   alertInfo,
   alertSuccess,
@@ -24,6 +23,7 @@ import RegistrosExistentesNotice from "../../components/RegistrosExistentesNotic
 import PatientSearchHelpButton from "../../components/PatientSearchHelpButton";
 import {
   buildRegistrosExistentesHtml,
+  confirmarRepetirEncuesta,
   fetchRegistrosPorDocumento,
 } from "../../lib/encuestas/registrosExistentes";
 import {
@@ -306,14 +306,23 @@ export default function EncuestaLogros2() {
         const regs = Array.isArray(regPack?.registros) ? regPack.registros : [];
         setRegistrosExistentes(regs);
         if (regPack?.ok && regs.length > 0) {
-          const footnote =
-            (regPack.conteo?.logros2 || 0) > 0
-              ? "Ya hay seguimientos Logros 2 para este documento. Puede continuar con uno nuevo; al enviar se pedirá confirmación si aplica."
-              : "Se muestra el historial del documento (Logros 1 y/o Logros 2). Puede continuar con el seguimiento.";
-          await alertInfo({
-            title: "Encuestas registradas para este documento",
-            html: buildRegistrosExistentesHtml(regs, { footnote }),
-          });
+          const repetir = await confirmarRepetirEncuesta(regs, "logros2");
+          if (repetir === false) {
+            setFase1(null);
+            setFase1Referencia(null);
+            setRespuestas({});
+            setRegistrosExistentes([]);
+            return false;
+          }
+          if (repetir === null) {
+            await alertInfo({
+              title: "Encuestas registradas para este documento",
+              html: buildRegistrosExistentesHtml(regs, {
+                footnote:
+                  "Se muestra el historial del documento (Logros 1 y/o Logros 2). Puede continuar con el seguimiento.",
+              }),
+            });
+          }
         }
       } catch {
         setRegistrosExistentes([]);
@@ -596,16 +605,7 @@ export default function EncuestaLogros2() {
       } catch {
         /* mantener mensaje genérico */
       }
-      const okSecond = await alertConfirm({
-        title: "Seguimiento adicional",
-        text: confirmText,
-        html: confirmHtml,
-        confirmButtonText: "Sí, enviar",
-        cancelButtonText: "No",
-      });
-      if (!okSecond.isConfirmed) {
-        return;
-      }
+      // La confirmación de repetir ya se hizo al cargar el paciente.
       seguimiento2PadreId = preJson.ultimo_seguimiento2_id ?? null;
       if (seguimiento2PadreId == null) {
         await alertError({

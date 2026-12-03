@@ -457,31 +457,11 @@ async function listarMisEncuestas(
           .order("created_at", { ascending: false })
           .limit(limit)
       : Promise.resolve({ data: [] as Row[], error: null }),
-    Number.isFinite(encInt)
-      ? (async () => {
-          const withDel = await supabase
-            .from("wakeup_seguimiento3")
-            .select(l2Cols)
-            .eq("encuestador", encInt)
-            .is("deleted_at", null)
-            .order("created_at", { ascending: false })
-            .limit(limit);
-          if (!withDel.error) return withDel;
-          if (withDel.error.code === "42P01") {
-            return { data: [] as Row[], error: null };
-          }
-          const retry = await supabase
-            .from("wakeup_seguimiento3")
-            .select(l2Cols)
-            .eq("encuestador", encInt)
-            .order("created_at", { ascending: false })
-            .limit(limit);
-          if (retry.error?.code === "42P01") {
-            return { data: [] as Row[], error: null };
-          }
-          return retry;
-        })()
-      : Promise.resolve({ data: [] as Row[], error: null }),
+    // Logros 3 ahora se guarda en wakeup_seguimiento2 (aparece como Logros 2, código L2-NN).
+    Promise.resolve({
+      data: [] as Row[],
+      error: null as { code?: string; message: string } | null,
+    }),
   ]);
 
   if (l1StrRes.error) {
@@ -1361,67 +1341,16 @@ async function crearLogros2(
   );
 }
 
-/** Genera documento-L3-## (ej. 1234567890-L3-01 o AB123456-L3-01). */
-async function siguienteCodigoLogros3(
-  supabase: ReturnType<typeof getSupabase>,
-  documento: string | number,
-): Promise<string> {
-  const res = await supabase
-    .from("wakeup_seguimiento3")
-    .select("codigo_seguimiento")
-    .eq("documento", documento)
-    .limit(200);
-
-  let maxN = 0;
-  for (const row of (res.data || []) as Row[]) {
-    const cod = String(row.codigo_seguimiento ?? "");
-    const m = /L3-(\d+)$/i.exec(cod);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (Number.isFinite(n) && n > maxN) maxN = n;
-    }
-  }
-  return `${documento}-L3-${String(maxN + 1).padStart(2, "0")}`;
-}
-
 /**
- * Ids de Logros 2 que ya tienen una Logros 3 activa (deleted_at IS NULL).
- * Regla de negocio: como máximo una L3 por cada L2.
+ * Antes excluía las L2 que ya tenían seguimiento siguiente (regla "una por cada L2").
+ * Ahora se permite repetir tras confirmación en el frontend: no se excluye ninguna.
+ * Se conserva la función y su firma porque la usan buscar-logros2 y logros2-por-documento.
  */
 async function idsLogros2ConLogros3Activa(
-  supabase: ReturnType<typeof getSupabase>,
-  l2Ids: number[],
+  _supabase: ReturnType<typeof getSupabase>,
+  _l2Ids: number[],
 ): Promise<Set<number>> {
-  const taken = new Set<number>();
-  const ids = l2Ids.filter((id) => Number.isFinite(id) && id > 0);
-  if (!ids.length) return taken;
-
-  let res = await supabase
-    .from("wakeup_seguimiento3")
-    .select("seguimiento2_id")
-    .in("seguimiento2_id", ids)
-    .is("deleted_at", null);
-
-  if (res.error) {
-    res = await supabase
-      .from("wakeup_seguimiento3")
-      .select("seguimiento2_id")
-      .in("seguimiento2_id", ids);
-  }
-
-  if (res.error) {
-    console.warn(
-      "[idsLogros2ConLogros3Activa]",
-      res.error.message,
-    );
-    return taken;
-  }
-
-  for (const row of (res.data || []) as { seguimiento2_id?: unknown }[]) {
-    const id = Number(row.seguimiento2_id);
-    if (Number.isFinite(id) && id > 0) taken.add(id);
-  }
-  return taken;
+  return new Set<number>();
 }
 
 /** Lista Logros 2 (modernas) de un documento para iniciar Logros 3. */
@@ -1571,107 +1500,46 @@ async function logros3PrecheckDocumento(
 
   const supabase = getSupabase();
 
-  let count: number | null = null;
-  const countFirst = await supabase
-    .from("wakeup_seguimiento3")
+  // Cantidad de seguimientos (L2-02, L2-03...) ya guardados para este documento.
+  let countRes = await supabase
+    .from("wakeup_seguimiento2")
     .select("*", { count: "exact", head: true })
     .eq("documento", docPaciente)
+    .gte("consecutivo_paciente", 2)
     .is("deleted_at", null);
-
-  if (countFirst.error) {
-    const retry = await supabase
-      .from("wakeup_seguimiento3")
+  if (countRes.error) {
+    countRes = await supabase
+      .from("wakeup_seguimiento2")
       .select("*", { count: "exact", head: true })
-      .eq("documento", docPaciente);
-    if (retry.error) {
-      return jsonResponse(
-        400,
-        errBody({ where: "logros3-precheck", error: retry.error.message }),
-        origin,
-      );
-    }
-    count = retry.count ?? 0;
-  } else {
-    count = countFirst.count ?? 0;
-  }
-
-  let lastRes = await supabase
-    .from("wakeup_seguimiento3")
-    .select("id, codigo_seguimiento")
-    .eq("documento", docPaciente)
-    .is("deleted_at", null)
-    .order("id", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (lastRes.error) {
-    lastRes = await supabase
-      .from("wakeup_seguimiento3")
-      .select("id, codigo_seguimiento")
       .eq("documento", docPaciente)
-      .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .gte("consecutivo_paciente", 2);
+  }
+  if (countRes.error) {
+    return jsonResponse(
+      400,
+      errBody({ where: "logros3-precheck", error: countRes.error.message }),
+      origin,
+    );
   }
 
-  const last = lastRes.data as
-    | { id: unknown; codigo_seguimiento: unknown }
-    | null
-    | undefined;
-  const ultimoId =
-    last?.id != null && String(last.id).trim() !== ""
-      ? Number(last.id)
-      : null;
-  const ultimoCodigo =
-    last?.codigo_seguimiento != null
-      ? String(last.codigo_seguimiento)
-      : null;
+  const l2Param = Number(String(queryParams?.seguimiento2_id ?? "").trim());
+  const seguimiento2IdCheck =
+    Number.isFinite(l2Param) && l2Param > 0 ? l2Param : null;
 
-  let tieneLogros3ParaEsteL2 = false;
-  let codigoLogros3ParaEsteL2: string | null = null;
-  let seguimiento2IdCheck: number | null = null;
-  const l2Param = String(queryParams?.seguimiento2_id ?? "").trim();
-  if (l2Param) {
-    const l2Id = Number(l2Param);
-    if (Number.isFinite(l2Id) && l2Id > 0) {
-      seguimiento2IdCheck = l2Id;
-      let existente = await supabase
-        .from("wakeup_seguimiento3")
-        .select("id, codigo_seguimiento")
-        .eq("seguimiento2_id", l2Id)
-        .is("deleted_at", null)
-        .maybeSingle();
-      if (existente.error) {
-        existente = await supabase
-          .from("wakeup_seguimiento3")
-          .select("id, codigo_seguimiento")
-          .eq("seguimiento2_id", l2Id)
-          .maybeSingle();
-      }
-      if (!existente.error && existente.data) {
-        tieneLogros3ParaEsteL2 = true;
-        const cod = (existente.data as { codigo_seguimiento?: unknown })
-          .codigo_seguimiento;
-        codigoLogros3ParaEsteL2 =
-          cod != null && String(cod).trim() !== "" ? String(cod) : null;
-      }
-    }
-  }
-
+  // Repetir está permitido: la confirmación la hace el frontend al cargar el paciente.
   return jsonResponse(
     200,
     {
       ok: true,
       documento: docPaciente,
       tipo_documento: tipoDoc,
-      cantidad: count ?? 0,
-      tiene_seguimientos_previos: (count ?? 0) >= 1,
-      ultimo_seguimiento3_id:
-        ultimoId != null && Number.isFinite(ultimoId) ? ultimoId : null,
-      ultimo_codigo_seguimiento: ultimoCodigo,
+      cantidad: countRes.count ?? 0,
+      tiene_seguimientos_previos: false,
+      ultimo_seguimiento3_id: null,
+      ultimo_codigo_seguimiento: null,
       seguimiento2_id: seguimiento2IdCheck,
-      tiene_logros3_para_este_l2: tieneLogros3ParaEsteL2,
-      codigo_logros3_para_este_l2: codigoLogros3ParaEsteL2,
+      tiene_logros3_para_este_l2: false,
+      codigo_logros3_para_este_l2: null,
     },
     origin,
     { "Cache-Control": "no-store" },
@@ -1778,11 +1646,12 @@ async function crearLogros3(
 
   const supabase = getSupabase();
 
+  const colsL2 =
+    "id,documento,nombres,apellidos,tipo_documento,codigo_seguimiento,created_at,limitacion_moverse_label,actividades_afectadas_label,adicional_no_puede_label,ultima_vez_label,que_impide_label,meta_complementaria_previa,payload_origen,payload_respuesta";
+
   let checkL2 = await supabase
     .from("wakeup_seguimiento2")
-    .select(
-      "id,documento,nombres,apellidos,tipo_documento,codigo_seguimiento,created_at,limitacion_moverse_label,actividades_afectadas_label,adicional_no_puede_label,ultima_vez_label,que_impide_label,meta_complementaria_previa,payload_respuesta",
-    )
+    .select(colsL2)
     .eq("id", l2Id)
     .is("deleted_at", null)
     .maybeSingle();
@@ -1790,9 +1659,7 @@ async function crearLogros3(
   if (checkL2.error) {
     checkL2 = await supabase
       .from("wakeup_seguimiento2")
-      .select(
-        "id,documento,nombres,apellidos,tipo_documento,codigo_seguimiento,created_at,limitacion_moverse_label,actividades_afectadas_label,adicional_no_puede_label,ultima_vez_label,que_impide_label,meta_complementaria_previa,payload_respuesta",
-      )
+      .select(colsL2)
       .eq("id", l2Id)
       .maybeSingle();
   }
@@ -1817,7 +1684,7 @@ async function crearLogros3(
     );
   }
 
-  const rowL2 = checkL2.data as Row;
+  const rowL2 = checkL2.data as unknown as Row;
   if (!docsPacienteIguales(rowL2.documento, docPaciente)) {
     return jsonResponse(
       400,
@@ -1828,126 +1695,29 @@ async function crearLogros3(
     );
   }
 
-  // Regla: solo una Logros 3 activa por cada Logros 2.
-  let existenteL3 = await supabase
-    .from("wakeup_seguimiento3")
-    .select("id, codigo_seguimiento")
-    .eq("seguimiento2_id", l2Id)
-    .is("deleted_at", null)
-    .maybeSingle();
-  if (existenteL3.error) {
-    existenteL3 = await supabase
-      .from("wakeup_seguimiento3")
-      .select("id, codigo_seguimiento")
-      .eq("seguimiento2_id", l2Id)
-      .maybeSingle();
-  }
-  if (existenteL3.error) {
-    return jsonResponse(
-      400,
-      errBody({
-        where: "SUPABASE SELECT LOGROS3 por seguimiento2_id",
-        error: existenteL3.error.message,
-      }),
-      origin,
-    );
-  }
-  if (existenteL3.data) {
-    const codExistente = String(
-      (existenteL3.data as { codigo_seguimiento?: unknown }).codigo_seguimiento ??
-        "",
-    ).trim();
-    const codL2 = String(rowL2.codigo_seguimiento ?? "").trim();
-    return jsonResponse(
-      409,
-      errBody(
-        codExistente
-          ? `Ya existe una Encuesta de Logros 3 (${codExistente}) para esta evaluación Logros 2${codL2 ? ` (${codL2})` : ""}. Solo se permite una Logros 3 por cada Logros 2.`
-          : `Ya existe una Encuesta de Logros 3 para esta evaluación Logros 2. Solo se permite una Logros 3 por cada Logros 2.`,
-      ),
-      origin,
-    );
-  }
+  // Se permite repetir: el frontend ya pidió confirmación. El padre es la L2 elegida
+  // y el trigger de BD asigna el siguiente consecutivo L2-NN del paciente.
 
   const encuestadorNombre =
     String(data.encuestador_nombre ?? "").trim() || null;
 
-  const padreRaw = data.seguimiento3_padre_id;
-  let seguimiento3PadreId: number | null = null;
-  if (padreRaw != null && String(padreRaw).trim() !== "") {
-    const p = Number(padreRaw);
-    if (!Number.isFinite(p) || p <= 0) {
-      return jsonResponse(
-        400,
-        errBody("seguimiento3_padre_id inválido."),
-        origin,
-      );
-    }
-    let padreRow = await supabase
-      .from("wakeup_seguimiento3")
-      .select("id, documento")
-      .eq("id", p)
-      .is("deleted_at", null)
-      .maybeSingle();
-    if (padreRow.error) {
-      padreRow = await supabase
-        .from("wakeup_seguimiento3")
-        .select("id, documento")
-        .eq("id", p)
-        .maybeSingle();
-    }
-    if (padreRow.error) {
-      return jsonResponse(
-        400,
-        errBody({
-          where: "validar seguimiento3_padre_id",
-          error: padreRow.error.message,
-        }),
-        origin,
-      );
-    }
-    if (!padreRow.data) {
-      return jsonResponse(
-        400,
-        errBody("El seguimiento Logros 3 padre indicado no existe o fue anulado."),
-        origin,
-      );
-    }
-    const docPadre = (padreRow.data as { documento: unknown }).documento;
-    if (!docsPacienteIguales(docPadre, docPaciente)) {
-      return jsonResponse(
-        400,
-        errBody(
-          "El seguimiento padre no corresponde al mismo documento del paciente.",
-        ),
-        origin,
-      );
-    }
-    seguimiento3PadreId = p;
-  }
-
-  let codigoSeguimiento: string | null = null;
-  try {
-    codigoSeguimiento = await siguienteCodigoLogros3(supabase, docPaciente);
-  } catch {
-    codigoSeguimiento = null;
-  }
-
   const tipoDocFinal = String(
     fr.tipo_documento ?? rowL2.tipo_documento ?? tipoDoc,
   ).trim() || tipoDoc;
+
+  // Conserva la referencia a Logros 1 de la L2 base (la usa el Análisis de logros).
+  const poL2 = (rowL2.payload_origen as Record<string, unknown> | null) || {};
 
   const parentRow: Record<string, unknown> = {
     tipo_documento: tipoDocFinal,
     documento: docPaciente,
     nombres: (fr.nombres ?? rowL2.nombres) as string | null,
     apellidos: (fr.apellidos ?? rowL2.apellidos) as string | null,
-    seguimiento2_id: l2Id,
-    seguimiento3_padre_id: seguimiento3PadreId,
+    seguimiento2_padre_id: l2Id,
     sede: sedeClean,
     encuestador: encNum,
     encuestador_nombre: encuestadorNombre,
-    origen: "logros_fase_2",
+    origen: "logros_fase_1",
     estado: "finalizado",
     fecha_evaluacion_previa:
       (fr.fecha_evaluacion_previa as string | null) ??
@@ -1978,6 +1748,10 @@ async function crearLogros3(
       (rowL2.meta_complementaria_previa as string | null) ??
       null,
     payload_origen: {
+      ...(poL2.fase1_referencia
+        ? { fase1_referencia: poL2.fase1_referencia }
+        : {}),
+      patologia_fase1: poL2.patologia_fase1 ?? null,
       logros2_referencia: {
         id: l2Id,
         codigo_seguimiento:
@@ -1986,17 +1760,16 @@ async function crearLogros3(
         documento: docPaciente,
         created_at: rowL2.created_at ?? null,
       },
+      tipo_seguimiento: "logros3",
       sede: sedeClean,
     },
     payload_respuesta: items,
   };
 
-  if (codigoSeguimiento) {
-    parentRow.codigo_seguimiento = codigoSeguimiento;
-  }
-
+  // No se envía codigo_seguimiento ni consecutivo_paciente: el trigger de BD
+  // genera documento-L2-NN con el siguiente consecutivo del paciente.
   const resParent = await supabase
-    .from("wakeup_seguimiento3")
+    .from("wakeup_seguimiento2")
     .insert(parentRow)
     .select("id, codigo_seguimiento")
     .single();
@@ -2006,7 +1779,7 @@ async function crearLogros3(
       return jsonResponse(
         409,
         errBody(
-          "Ya existe una Encuesta de Logros 3 vinculada a esta evaluación Logros 2. Solo se permite una por cada Logros 2.",
+          "No se pudo asignar el consecutivo de la encuesta (otro registro se guardó al mismo tiempo). Intente guardar de nuevo.",
         ),
         origin,
       );
@@ -2014,18 +1787,16 @@ async function crearLogros3(
     return jsonResponse(
       400,
       errBody({
-        where: "SUPABASE INSERT wakeup_seguimiento3",
+        where: "SUPABASE INSERT wakeup_seguimiento2 (Logros 3)",
         error: resParent.error?.message ?? "sin fila",
-        hint:
-          "Si la tabla no existe, aplique backend/sql/wakeup_seguimiento3.sql en Supabase. Para unicidad L2↔L3 aplique alter_wakeup_seguimiento3_unique_l2.sql.",
         row: parentRow,
       }),
       origin,
     );
   }
 
-  const seguimiento3Id = Number((resParent.data as { id: unknown }).id);
-  if (!Number.isFinite(seguimiento3Id)) {
+  const seguimiento2Id = Number((resParent.data as { id: unknown }).id);
+  if (!Number.isFinite(seguimiento2Id)) {
     return jsonResponse(
       400,
       errBody("No se obtuvo id del registro Logros 3."),
@@ -2039,7 +1810,7 @@ async function crearLogros3(
     const sintomaLabel =
       String(it.sintoma_label ?? it.sintoma ?? "—").trim() || "—";
     return {
-      seguimiento3_id: seguimiento3Id,
+      seguimiento2_id: seguimiento2Id,
       orden: Number(it.slot),
       sintoma_codigo:
         it.sintoma != null && String(it.sintoma).trim() !== ""
@@ -2063,18 +1834,18 @@ async function crearLogros3(
   });
 
   const resItems = await supabase
-    .from("wakeup_seguimiento3_items")
+    .from("wakeup_seguimiento2_items")
     .insert(itemRows)
     .select();
 
   if (resItems.error) {
-    await supabase.from("wakeup_seguimiento3").delete().eq("id", seguimiento3Id);
+    await supabase.from("wakeup_seguimiento2").delete().eq("id", seguimiento2Id);
     return jsonResponse(
       400,
       errBody({
-        where: "SUPABASE INSERT wakeup_seguimiento3_items",
+        where: "SUPABASE INSERT wakeup_seguimiento2_items (Logros 3)",
         error: resItems.error.message,
-        seguimiento3_id: seguimiento3Id,
+        seguimiento2_id: seguimiento2Id,
       }),
       origin,
     );
@@ -2087,6 +1858,8 @@ async function crearLogros3(
     {
       ok: true,
       data: {
+        seguimiento2: resParent.data,
+        // Alias que ya lee el frontend (EncuestaLogros3.jsx).
         seguimiento3: resParent.data,
         items: resItems.data,
       },

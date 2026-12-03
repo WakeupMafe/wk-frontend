@@ -1108,57 +1108,8 @@ export async function handleVerificacion(
             | { ok: true; rows: Record<string, unknown>[] }
             | { ok: false; message: string }
           > => {
-            const l3Select = `
-              id,
-              codigo_seguimiento,
-              created_at,
-              sede,
-              estado,
-              origen,
-              documento,
-              nombres,
-              apellidos,
-              encuestador,
-              encuestador_nombre,
-              seguimiento2_id,
-              limitacion_moverse_label,
-              actividades_afectadas_label,
-              adicional_no_puede_label,
-              ultima_vez_label,
-              que_impide_label,
-              meta_complementaria_previa,
-              payload_origen,
-              payload_respuesta
-            `;
-            const primaryDoc: string | number = docIsNumeric
-              ? cedulaInt
-              : cedulaStr;
-            let primary = await supabase
-              .from("wakeup_seguimiento3")
-              .select(l3Select)
-              .eq("documento", primaryDoc)
-              .is("deleted_at", null)
-              .order("created_at", { ascending: true });
-            if (primary.error && primary.error.code === "42P01") {
-              return { ok: true, rows: [] };
-            }
-            if (primary.error) {
-              primary = await supabase
-                .from("wakeup_seguimiento3")
-                .select(l3Select)
-                .eq("documento", primaryDoc)
-                .order("created_at", { ascending: true });
-              if (primary.error && primary.error.code === "42P01") {
-                return { ok: true, rows: [] };
-              }
-              if (primary.error) {
-                return { ok: false, message: primary.error.message };
-              }
-            }
-            return {
-              ok: true,
-              rows: (primary.data || []) as Record<string, unknown>[],
-            };
+            // Logros 3 ahora se guarda en wakeup_seguimiento2 (tipo logros2, código L2-NN).
+            return { ok: true, rows: [] };
           })(),
         ]);
 
